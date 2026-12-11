@@ -57,7 +57,10 @@ function missingPermissionMessage(kinds: PermissionKind[]): string {
 }
 
 async function checkPermissions(signal?: AbortSignal, freshNonce?: string): Promise<PermissionStatus> {
-	const result = await macosHelper.command<any>("checkPermissions", freshNonce ? { freshNonce } : {}, { signal });
+	// A shared recheck is read-only. In particular it must never relaunch a missing helper.
+	const result = freshNonce
+		? await macosHelper.daemonCommand<any>("checkPermissions", { freshNonce }, 8_000, signal)
+		: await macosHelper.command<any>("checkPermissions", {}, { signal });
 	const fresh = typeof freshNonce === "string" && result?.freshNonce === freshNonce &&
 		typeof result?.accessibility === "boolean" && typeof result?.screenRecordingCapturable === "boolean";
 	if (freshNonce && result?.freshNonce === freshNonce && !fresh) throw new Error("The helper could not verify permission state. No shared repair was requested.");

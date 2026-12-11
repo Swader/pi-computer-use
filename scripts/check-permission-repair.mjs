@@ -9,7 +9,8 @@ let helperTouches = 0;
 macosHelper.ensureInstalled = async () => { helperTouches++; };
 macosHelper.ensureDaemon = async () => true;
 macosHelper.ensureProtocol = async () => ({architectureVersion:1, invariants:REQUIRED_PLATFORM_INVARIANTS});
-macosHelper.command = async (command, args) => {
+macosHelper.command = async () => { throw Error('A shared recheck must not launch or restart a helper'); };
+macosHelper.daemonCommand = async (command, args) => {
   assert.equal(command, 'checkPermissions'); assert.ok(args.freshNonce); probes.push(args.freshNonce);
   const [accessibility,screenRecordingCapturable] = phases.shift();
   return {freshNonce:args.freshNonce,accessibility,screenRecordingCapturable,screenRecordingPreflight:true,source:{attribution:'helper-app',pid:77}};
