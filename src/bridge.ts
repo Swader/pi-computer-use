@@ -564,10 +564,6 @@ async function ensureReady(ctx: ExtensionContext, signal?: AbortSignal): Promise
 	runtimeState.helperDiagnostics = ready.helperDiagnostics;
 }
 
-export async function ensureComputerUseSetup(ctx: ExtensionContext, signal?: AbortSignal): Promise<void> {
-	await ensureReady(ctx, signal);
-}
-
 async function listApps(signal?: AbortSignal): Promise<HelperApp[]> {
 	return await currentPlatformBackend.listApps(signal);
 }

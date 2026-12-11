@@ -17,6 +17,7 @@ export interface PermissionSource {
 }
 
 export interface PermissionStatus {
+	fresh?: boolean;
 	accessibility: boolean;
 	screenRecording: boolean;
 	screenRecordingPreflight?: boolean;

@@ -601,7 +601,8 @@ final class Bridge {
 		case "diagnostics":
 			return diagnostics()
 		case "checkPermissions":
-			return checkPermissions()
+			let nonce = (request["freshNonce"] as? String).flatMap(UUID.init(uuidString:))
+			return checkPermissions(freshNonce: nonce)
 		case "registerPermissions":
 			return try registerPermissions()
 		case "openPermissionPane":
@@ -749,6 +750,7 @@ final class Bridge {
 		let parentPath = processPath(pid: parentPid)
 		var output: [String: Any] = [
 			"protocolVersion": protocolVersion,
+			"permissionFreshNonce": true,
 			"architectureVersion": 1,
 			"invariants": ["state-scoped-observations", "bounded-observation-history", "multi-root-forest", "progressive-disclosure", "atomic-physical-input", "concurrent-requests", "transactional-batching"],
 			"pid": Int32(getpid()),
@@ -777,17 +779,21 @@ final class Bridge {
 	/// reset` or a Settings toggle; a ScreenCaptureKit content fetch only
 	/// succeeds when THIS process can genuinely capture right now. When the
 	/// two disagree, the preflight boolean is the one lying.
-	private func screenRecordingCapturable() -> Bool {
+	private func screenRecordingCapturable() -> Bool? {
 		if #available(macOS 14.0, *) {
 			let sema = DispatchSemaphore(value: 0)
-			let capturable = Box<Bool>(false)
+			let capturable = Box<Bool?>(nil)
 			SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { shareable, error in
-				if let shareable = shareable {
-					capturable.value = !shareable.displays.isEmpty
+				if let error = error as NSError? {
+					if error.domain == SCStreamErrorDomain && error.code == SCStreamError.Code.userDeclined.rawValue {
+						capturable.value = false
+					}
+				} else if let shareable, !shareable.displays.isEmpty {
+					capturable.value = true
 				}
 				sema.signal()
 			}
-			guard sema.wait(timeout: .now() + .seconds(5)) == .success else { return false }
+			guard sema.wait(timeout: .now() + .seconds(5)) == .success else { return nil }
 			return capturable.value
 		}
 		if #available(macOS 10.15, *) {
@@ -832,9 +838,9 @@ final class Bridge {
 		return source
 	}
 
-	private func checkPermissions() -> [String: Any] {
+	private func checkPermissions(freshNonce: UUID? = nil) -> [String: Any] {
 		permissionCacheLock.lock()
-		if let cached = grantedPermissionStatus {
+		if freshNonce == nil, let cached = grantedPermissionStatus {
 			permissionCacheLock.unlock()
 			return cached
 		}
@@ -846,7 +852,8 @@ final class Bridge {
 		} else {
 			screenRecordingPreflight = true
 		}
-		let capturable = screenRecordingCapturable()
+		let live = screenRecordingCapturable()
+		let capturable = live ?? false  // Preserve the legacy check's Boolean interface.
 		let result: [String: Any] = [
 			"accessibility": accessibility,
 			// The live probe is authoritative; the preflight boolean is kept
@@ -861,12 +868,12 @@ final class Bridge {
 		// positive result so missing grants are always rechecked after the user
 		// enables them, while fresh agent processes avoid repeating a multi-second
 		// ScreenCaptureKit probe against the same long-lived helper daemon.
-		if accessibility && capturable {
-			permissionCacheLock.lock()
-			grantedPermissionStatus = result
-			permissionCacheLock.unlock()
-		}
-		return result
+		permissionCacheLock.lock()
+		grantedPermissionStatus = accessibility && capturable ? result : nil
+		permissionCacheLock.unlock()
+		guard let freshNonce else { return result }
+		return result.merging(["freshNonce": freshNonce.uuidString.lowercased(),
+			"screenRecordingCapturable": live.map { $0 as Any } ?? NSNull()]) { _, new in new }
 	}
 
 	/// Register this process's identity with TCC for both grants so the app
@@ -880,7 +887,7 @@ final class Bridge {
 		if #available(macOS 10.15, *) {
 			_ = CGRequestScreenCaptureAccess()
 		}
-		let capturable = screenRecordingCapturable()
+		let capturable = screenRecordingCapturable() ?? false
 		return [
 			"accessibility": accessibility,
 			"screenRecording": capturable,
