@@ -779,17 +779,21 @@ final class Bridge {
 	/// reset` or a Settings toggle; a ScreenCaptureKit content fetch only
 	/// succeeds when THIS process can genuinely capture right now. When the
 	/// two disagree, the preflight boolean is the one lying.
-	private func screenRecordingCapturable() -> Bool {
+	private func screenRecordingCapturable() -> Bool? {
 		if #available(macOS 14.0, *) {
 			let sema = DispatchSemaphore(value: 0)
-			let capturable = Box<Bool>(false)
+			let capturable = Box<Bool?>(nil)
 			SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { shareable, error in
-				if let shareable = shareable {
-					capturable.value = !shareable.displays.isEmpty
+				if let error = error as NSError? {
+					if error.domain == SCStreamErrorDomain && error.code == SCStreamError.Code.userDeclined.rawValue {
+						capturable.value = false
+					}
+				} else if let shareable, !shareable.displays.isEmpty {
+					capturable.value = true
 				}
 				sema.signal()
 			}
-			guard sema.wait(timeout: .now() + .seconds(5)) == .success else { return false }
+			guard sema.wait(timeout: .now() + .seconds(5)) == .success else { return nil }
 			return capturable.value
 		}
 		if #available(macOS 10.15, *) {
@@ -848,7 +852,8 @@ final class Bridge {
 		} else {
 			screenRecordingPreflight = true
 		}
-		let capturable = screenRecordingCapturable()
+		let live = screenRecordingCapturable()
+		let capturable = live ?? false  // Preserve the legacy check's Boolean interface.
 		let result: [String: Any] = [
 			"accessibility": accessibility,
 			// The live probe is authoritative; the preflight boolean is kept
@@ -867,7 +872,8 @@ final class Bridge {
 		grantedPermissionStatus = accessibility && capturable ? result : nil
 		permissionCacheLock.unlock()
 		guard let freshNonce else { return result }
-		return result.merging(["freshNonce": freshNonce.uuidString.lowercased()]) { _, new in new }
+		return result.merging(["freshNonce": freshNonce.uuidString.lowercased(),
+			"screenRecordingCapturable": live.map { $0 as Any } ?? NSNull()]) { _, new in new }
 	}
 
 	/// Register this process's identity with TCC for both grants so the app
@@ -881,7 +887,7 @@ final class Bridge {
 		if #available(macOS 10.15, *) {
 			_ = CGRequestScreenCaptureAccess()
 		}
-		let capturable = screenRecordingCapturable()
+		let capturable = screenRecordingCapturable() ?? false
 		return [
 			"accessibility": accessibility,
 			"screenRecording": capturable,
