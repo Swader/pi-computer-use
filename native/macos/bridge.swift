@@ -601,7 +601,8 @@ final class Bridge {
 		case "diagnostics":
 			return diagnostics()
 		case "checkPermissions":
-			return checkPermissions()
+			let nonce = (request["freshNonce"] as? String).flatMap(UUID.init(uuidString:))
+			return checkPermissions(freshNonce: nonce)
 		case "registerPermissions":
 			return try registerPermissions()
 		case "openPermissionPane":
@@ -749,6 +750,7 @@ final class Bridge {
 		let parentPath = processPath(pid: parentPid)
 		var output: [String: Any] = [
 			"protocolVersion": protocolVersion,
+			"permissionFreshNonce": true,
 			"architectureVersion": 1,
 			"invariants": ["state-scoped-observations", "bounded-observation-history", "multi-root-forest", "progressive-disclosure", "atomic-physical-input", "concurrent-requests", "transactional-batching"],
 			"pid": Int32(getpid()),
@@ -832,9 +834,9 @@ final class Bridge {
 		return source
 	}
 
-	private func checkPermissions() -> [String: Any] {
+	private func checkPermissions(freshNonce: UUID? = nil) -> [String: Any] {
 		permissionCacheLock.lock()
-		if let cached = grantedPermissionStatus {
+		if freshNonce == nil, let cached = grantedPermissionStatus {
 			permissionCacheLock.unlock()
 			return cached
 		}
@@ -861,12 +863,11 @@ final class Bridge {
 		// positive result so missing grants are always rechecked after the user
 		// enables them, while fresh agent processes avoid repeating a multi-second
 		// ScreenCaptureKit probe against the same long-lived helper daemon.
-		if accessibility && capturable {
-			permissionCacheLock.lock()
-			grantedPermissionStatus = result
-			permissionCacheLock.unlock()
-		}
-		return result
+		permissionCacheLock.lock()
+		grantedPermissionStatus = accessibility && capturable ? result : nil
+		permissionCacheLock.unlock()
+		guard let freshNonce else { return result }
+		return result.merging(["freshNonce": freshNonce.uuidString.lowercased()]) { _, new in new }
 	}
 
 	/// Register this process's identity with TCC for both grants so the app

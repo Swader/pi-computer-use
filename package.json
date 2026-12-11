@@ -55,7 +55,7 @@
 		"typecheck": "tsc -p tsconfig.json",
 		"test:schema": "node scripts/check-tool-schemas.mjs",
 		"test:invariants": "node scripts/check-invariants.mjs",
-		"test:lifecycle": "tsx scripts/check-session-lifecycle.mjs",
+		"test:lifecycle": "tsx scripts/check-session-lifecycle.mjs && tsx scripts/check-permission-repair.mjs",
 		"test:runtime": "tsx scripts/check-runtime-concurrency.mjs",
 		"test:output": "tsx scripts/check-bounded-output.mjs",
 		"test:commits": "node scripts/check-commit-messages.mjs",

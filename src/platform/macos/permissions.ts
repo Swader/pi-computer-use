@@ -1,9 +1,14 @@
+import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensurePermissions, type PermissionKind, type PermissionStatus } from "../../permissions.ts";
 import { toBoolean, toFiniteNumber, toOptionalString } from "../coerce.ts";
 import type { PlatformReadyState } from "../types.ts";
 import { HELPER_APP_PATH, macosHelper } from "./helper.ts";
 import { assertPlatformArchitecture } from "../architecture.ts";
+
+// Host-only tool context, not a model tool or an option in a permission dialog.
+type PermissionRepairWait = (probe: { pid: number; missing: PermissionKind[] },
+	recheck: () => Promise<boolean>, signal?: AbortSignal) => Promise<boolean>;
 
 const GRANT_INSTRUCTIONS =
 	"Grant Accessibility and Screen Recording to pi-computer-use.app in System Settings → Privacy & Security. " +
@@ -51,10 +56,13 @@ function missingPermissionMessage(kinds: PermissionKind[]): string {
 	return `Still missing after restart: ${kinds.join(" and ")}. ${SIGNING_MIGRATION_WARNING} Then choose Recheck again.`;
 }
 
-async function checkPermissions(signal?: AbortSignal): Promise<PermissionStatus> {
-	const result = await macosHelper.command<any>("checkPermissions", {}, { signal });
+async function checkPermissions(signal?: AbortSignal, freshNonce?: string): Promise<PermissionStatus> {
+	const result = await macosHelper.command<any>("checkPermissions", freshNonce ? { freshNonce } : {}, { signal });
+	const fresh = typeof freshNonce === "string" && result?.freshNonce === freshNonce &&
+		typeof result?.accessibility === "boolean" && typeof result?.screenRecordingCapturable === "boolean";
 	const rawSource = result?.source;
 	return {
+		fresh,
 		accessibility: toBoolean(result?.accessibility),
 		// Authoritative: the helper's live ScreenCaptureKit probe.
 		screenRecording: toBoolean(result?.screenRecordingCapturable),
@@ -108,8 +116,26 @@ export async function ensureMacosReady(
 		return { ...state, helperDiagnostics };
 	}
 
-	let permissionStatus = await checkPermissions(signal);
+	const waitForRepair = (ctx as ExtensionContext & { waitForMacPermissionRepair?: PermissionRepairWait }).waitForMacPermissionRepair;
+	let permissionStatus = await checkPermissions(signal, waitForRepair ? randomUUID() : undefined);
 	let lastPermissionCheckAt = now;
+	const pid = permissionStatus.source?.pid;
+	if (waitForRepair && pid && permissionStatus.fresh && permissionStatus.source?.attribution === "helper-app") {
+		const missing = macosPermissionKinds.map(k => k.kind).filter(k => !permissionStatus[k]);
+		if (missing.length) {
+			const handled = await waitForRepair({ pid, missing }, async () => {
+				const next = await checkPermissions(signal, randomUUID());
+				if (!next.fresh || next.source?.attribution !== "helper-app" || next.source.pid !== pid ||
+					!next.accessibility || !next.screenRecording) return false;
+				permissionStatus = next;
+				return true;
+			}, signal);
+			if (handled) {
+				if (!permissionStatus.accessibility || !permissionStatus.screenRecording) throw new Error("Permission recheck was not verified.");
+				return { permissionStatus, lastPermissionCheckAt: Date.now(), helperDiagnostics };
+			}
+		}
+	}
 
 	if (!permissionStatus.accessibility || !permissionStatus.screenRecording) {
 		// Attribution "caller" means the helper is not running as the
